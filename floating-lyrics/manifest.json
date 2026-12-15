@@ -1,7 +1,7 @@
 {
   "id": "floating-lyrics",
   "name": "竖屏桌面歌词",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "竖屏桌面歌词：多行滚动、逐字卡拉OK填色、翻译/音译、悬停控制栏、锁定鼠标穿透。",
   "author": "HungryFisher9",
   "icon": "icon.svg",

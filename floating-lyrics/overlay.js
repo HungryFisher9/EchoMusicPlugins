@@ -168,8 +168,10 @@ const findNextVisibleIndex = (fromIndex, lines, settings) => {
   const regex = _filterRegexCache;
   if (!regex) return fromIndex;
 
+  // 用 replace 判断是否命中过滤正则（避免正则对象带状态时相邻行被误跳过）
   for (let i = fromIndex; i < lines.length; i += 1) {
-    if (!regex.test(String(lines[i]?.text ?? ""))) return i;
+    if (String(lines[i]?.text ?? "").replace(regex, "") !== String(lines[i]?.text ?? "")) continue;
+    return i;
   }
   return lines.length - 1;
 };
@@ -496,7 +498,7 @@ export function activateWindow(ctx) {
       const renderLine = (line, i) => {
         const isActive = i === currentIndex.value;
         const isPast = i < currentIndex.value;
-        const secondary = getSecondaryText(snapshot.value?.lyric, line, null, settings);
+        const secondary = getSecondaryText(snapshot.value?.lyric, line, lines.value[i + 1] ?? null, settings);
         const text = String(line?.text ?? "").trim();
 
         const bgImage = `linear-gradient(to right, ${settings.playedColor} 50%, ${settings.unplayedColor} 50%)`;
@@ -677,12 +679,9 @@ export function activateWindow(ctx) {
         refreshIgnoreMouse(next);
         if (next) flashLockHint();
         try {
-          const saved = await ctx.storage.get(STORAGE_KEY);
-          await ctx.storage.set(STORAGE_KEY, { ...(saved || {}), lockPosition: next });
-          channel?.postMessage({
-            type: "settings",
-            settings: normalizeSettings({ ...(saved || {}), ...settings, lockPosition: next }),
-          });
+          const full = normalizeSettings({ ...settings, lockPosition: next });
+          await ctx.storage.set(STORAGE_KEY, full);
+          channel?.postMessage({ type: "settings", settings: full });
         } catch {
           /* ignore */
         }
@@ -959,7 +958,7 @@ export function activateWindow(ctx) {
                   h(
                     "span",
                     null,
-                    `已锁定 · 按 ${settings.unlockShortcut || "Ctrl+Alt+U"} 解锁`,
+                    `已锁定 · 按 ${settings.unlockShortcut || "Ctrl+Alt+U"} 解锁，或在插件设置里点「立即解锁浮窗」`,
                   ),
                 ])
               : null,

@@ -174,17 +174,19 @@ const toggleOverlay = (ctx) => {
 /** 解锁：把 lockPosition 关掉并同步给浮窗（浮窗收到设置后恢复鼠标交互）。 */
 const unlockOverlay = async (ctx, options = {}) => {
   if (!state) return;
-  if (!state.visible) showOverlay(ctx);
-  if (state.settings.lockPosition !== false) {
-    state.settings.lockPosition = false;
-    broadcastSettings();
-    try {
-      const saved = await ctx.storage.get(STORAGE_KEY);
-      await ctx.storage.set(STORAGE_KEY, { ...(saved || {}), lockPosition: false });
-    } catch {
-      /* ignore */
-    }
+  // 无条件写一次 false：内存状态可能滞后于磁盘（浮窗里锁定时只经 BroadcastChannel 广播，
+  // 主入口若没收到就会以为本来就是解锁态，旧逻辑的 `!== false` 判断会直接跳过写入）。
+  const saved = await ctx.storage.get(STORAGE_KEY).catch(() => null);
+  const base = saved && typeof saved === "object" ? saved : state.settings;
+  const merged = normalizeSettings({ ...base, lockPosition: false });
+  state.settings = merged;
+  broadcastSettings();
+  try {
+    await ctx.storage.set(STORAGE_KEY, merged);
+  } catch {
+    /* ignore */
   }
+  if (merged.enabled && !state.visible) showOverlay(ctx);
   if (options.notify !== false) {
     ctx.toast.info?.("竖屏桌面歌词已解锁：可以拖动、点控制栏按钮");
   }
@@ -194,6 +196,36 @@ const unlockOverlay = async (ctx, options = {}) => {
 
 let shortcutDispose = null;
 let unlockShortcutDispose = null;
+let titlebarDispose = null;
+
+/** 标题栏/更多菜单里的手动解锁入口（不依赖快捷键，也不依赖浮窗本身）。 */
+const registerTitlebar = (ctx) => {
+  if (titlebarDispose) {
+    try {
+      titlebarDispose();
+    } catch {
+      /* ignore */
+    }
+    titlebarDispose = null;
+  }
+  if (!ctx.ui?.titlebar?.register) return;
+  try {
+    titlebarDispose = ctx.ui.titlebar.register({
+      id: "unlock-overlay",
+      title: "解锁桌面歌词",
+      icon: "tabler:lock-open",
+      tooltip: "解除竖屏桌面歌词的鼠标穿透锁定",
+      defaultPlacement: "more",
+      order: 1200,
+      visible: () => Boolean(state?.settings.lockPosition),
+      onClick: () => {
+        void unlockOverlay(ctx);
+      },
+    });
+  } catch (error) {
+    titlebarDispose = null;
+  }
+};
 
 const unregisterShortcut = () => {
   if (shortcutDispose) {
@@ -634,7 +666,7 @@ const createSettingsComponent = (ctx) =>
             renderSwitchRow(
               "unlockShortcutEnabled",
               "启用解锁快捷键",
-              "锁定（鼠标穿透）后唯一的解锁入口，务必保留",
+              "锁定时快速解锁；也可在下方「窗口」区点「立即解锁浮窗」",
             ),
             draft.unlockShortcutEnabled
               ? renderInputField("unlockShortcut", "解锁快捷键", "例：Ctrl+Alt+U")
@@ -686,8 +718,22 @@ const createSettingsComponent = (ctx) =>
             renderSwitchRow(
               "lockPosition",
               "锁定窗口（鼠标穿透）",
-              "锁定后鼠标点击穿透到下层窗口；解锁请按解锁快捷键",
+              "锁定后鼠标点击穿透到下层窗口；可用解锁快捷键、标题栏「解锁桌面歌词」或下方按钮解锁",
             ),
+            h("div", { class: "fl-settings-row" }, [
+              h("div", { class: "fl-settings-copy" }, [
+                h("span", null, "手动解锁"),
+                h("small", null, "立即解除鼠标穿透并恢复鼠标交互（浮窗锁定时也能用）"),
+              ]),
+              renderButton("立即解锁浮窗", {
+                variant: "primary",
+                size: "xs",
+                onClick: () => {
+                  draft.lockPosition = false;
+                  void unlockOverlay(ctx);
+                },
+              }),
+            ]),
             renderSwitchRow("showControls", "悬停显示控制栏", "鼠标移到浮窗上出现播放控制按钮"),
             renderSwitchRow("showVolume", "控制栏显示音量条", "在悬停控制栏里直接调节播放器音量"),
             renderSliderField("offsetMs", "歌词时间偏移", {
@@ -1030,6 +1076,7 @@ export async function activate(ctx) {
   if (state.settings.enabled) showOverlay(ctx);
 
   registerShortcut(ctx);
+  registerTitlebar(ctx);
 
   // 浮窗看门狗：心跳丢失 3 次则重新显示
   watchdogTimer = setInterval(() => {
@@ -1049,6 +1096,14 @@ export async function activate(ctx) {
       watchdogTimer = null;
     }
     unregisterShortcut();
+    if (titlebarDispose) {
+      try {
+        titlebarDispose();
+      } catch {
+        /* ignore */
+      }
+      titlebarDispose = null;
+    }
     channel?.close();
     channel = null;
     settingsDispose?.();
@@ -1063,6 +1118,14 @@ export async function deactivate(ctx) {
     watchdogTimer = null;
   }
   unregisterShortcut();
+  if (titlebarDispose) {
+    try {
+      titlebarDispose();
+    } catch {
+      /* ignore */
+    }
+    titlebarDispose = null;
+  }
   channel?.close();
   channel = null;
   settingsDispose?.();
